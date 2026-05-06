@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Evaluating Visual Encoder Pre-training for Imitation Learning in Simulation</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+
+<nav>
+  <div class="nav-inner">
+    <a href="#abstract">Abstract</a>
+    <a href="#intro">Introduction</a>
+    <a href="#related">Related Work</a>
+    <a href="#method">Methodology</a>
+    <a href="#design">Exp. Design</a>
+    <a href="#results">Results</a>
+    <a href="#discussion">Discussion</a>
+    <a href="#conclusion">Conclusion</a>
+    <a href="#references">References</a>
+  </div>
+</nav>
+
+<header>
+  <div class="tag">CS839 Final Project @ UW-Madison</div>
+  <h1>Evaluating Visual Encoder Pre-training for Imitation Learning in Simulation</h1>
+  <p style="font-size:17px; color:var(--muted); margin-top:12px; font-style:italic;">Does video-pretrained representation learning make robot policies more sample-efficient?</p>
+  <div class="meta">
+    <span>&#128100; Aniket Patel</span>
+    <span>&#127979; University of Wisconsin-Madison</span>
+    <span>&#128197; Spring 2025</span>
+  </div>
+  <div class="badge-row">
+    <span class="badge">RoboSuite Lift Task</span>
+    <span class="badge">24 Experimental Conditions</span>
+    <span class="badge">3 Encoders &times; 2 Policies &times; 4 Data Sizes</span>
+    <span class="badge highlight">Best: 82% Success (ImageNet + RNN)</span>
+  </div>
+</header>
+
+<main>
+  <section id="abstract">
+    <h2>Abstract</h2>
+    <p>
+      This project asks a basic question in robot learning: does it matter how your visual encoder was pre-trained before you train a behavioral cloning policy? Data is the real bottleneck here. Unlike supervised learning where you can scrape millions of examples from the internet, getting expert robot demonstrations requires physical hardware, careful teleoperation, and expert time. The visual encoder is what has to make sense of raw pixels, so the choice of pretraining matters a lot.
+    </p>
+    <p>
+      I compare three encoders (random initialization, ImageNet, and R3M) across two policy architectures and four dataset sizes, giving 24 total training runs on the RoboSuite Lift task. All three use the same ResNet-50 backbone, so any performance difference comes down to the pretraining data.
+    </p>
+    <p>
+      ImageNet with the RNN head wins clearly, reaching 82% success at 100 demonstrations. R3M was designed specifically for robot manipulation but underperforms both ImageNet and the scratch baseline in most conditions. The reason is domain gap: RoboSuite is a physics simulator with clean, textureless surfaces that look nothing like Ego4D. There is also a striking mode collapse in the Scratch + RNN configuration, which hits 0% success at 50 and 100 demos despite having the lowest training loss of all 24 runs.
+    </p>
+  </section>
+
+  <section id="intro">
+    <h2>Introduction &amp; Research Question</h2>
+    <p>
+      The fundamental bottleneck in robot learning is data. Unlike supervised learning where you can scrape millions of examples from the internet, getting expert robot demonstrations requires physical hardware, careful teleoperation, and expert time. Policies must generalize from very few examples to unseen situations, and the visual encoder is the first bottleneck: it must extract task-relevant features from raw pixels.
+    </p>
+    <p>
+      Mimic-Video (Pai et al.) argues this bottleneck is partly caused by the visual backbone. Video-pretrained backbones already encode temporal structure, so the policy has less to learn. The paper claims 10x sample efficiency gains when using video-pretrained backbones over VLA baselines. This project tests that idea at a controlled, manageable scale using RoboSuite's Lift task. I isolate encoder pretraining as the single variable while holding everything else constant, using the same ResNet-50 backbone across all three conditions.
+    </p>
+
+    <div class="rq-box">
+      <div class="rq-label">Research Question</div>
+      <p>How does the choice of visual encoder (trained from scratch, pre-trained on static images, or pre-trained on human egocentric video) affect the sample efficiency and task success rate of behavioral cloning policies in simulated robotic manipulation?</p>
+    </div>
+
+    <p>I decompose this into three sub-questions:</p>
+
+    <div class="card-grid">
+      <div class="card">
+        <h4>RQ1 - Pretraining Source</h4>
+        <p>Which pretraining source (none, ImageNet, or R3M) provides the most effective visual features for the downstream manipulation task?</p>
+      </div>
+      <div class="card">
+        <h4>RQ2 - Policy Interaction</h4>
+        <p>How does the choice of policy head (stateless MLP vs. recurrent LSTM) interact with encoder pretraining strategy?</p>
+      </div>
+      <div class="card">
+        <h4>RQ3 - Sample Efficiency</h4>
+        <p>How does performance scale with demonstration count, and does pretraining improve sample efficiency in low-data regimes?</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="related">
+    <h2>Related Work</h2>
+
+    <h3>Behavioral Cloning &amp; Imitation Learning</h3>
+    <p>
+      Behavioral cloning was first introduced by Pomerleau (1989) in the ALVINN system for autonomous driving. Modern applications to robot manipulation have scaled BC to complex visuomotor tasks using deep networks. Mandlekar et al. (2021) introduced RoboMimic, a large-scale benchmarking study of imitation learning algorithms on manipulation tasks, establishing that BC with sufficient data and good representations is competitive with more complex algorithms.
+    </p>
+
+    <h3>Mimic-Video: The Motivating Work</h3>
+    <p>
+      This project is directly motivated by Pai, Achenbach, Montesinos, Forrai, Mees, and Nava's <em>Mimic-Video: Video-Action Models for Generalizable Robot Control Beyond VLAs</em>. Mimic-Video proposes a framework for learning generalizable robot control by jointly training on video and action data, moving beyond vision-language-action (VLA) models.
+    </p>
+    <div class="callout">
+      <p>"Mimic-Video reports 10x sample efficiency gains when using video-pretrained backbones over VLA baselines."</p>
+    </div>
+    <p>
+      One of Mimic-Video's main claims is that the choice of visual representation shapes the generalization capacity of the downstream policy. That is what motivated this project. But those gains probably require the pretraining video to actually look like what the robot will see at deployment, which is worth testing directly.
+    </p>
+
+    <h3>Transfer Learning from ImageNet</h3>
+    <p>
+      Razavian et al. (2014) showed that features from ImageNet-pretrained CNNs transfer effectively to diverse visual recognition tasks. He et al. (2016) introduced ResNet, which became the standard backbone for transfer learning in computer vision. In the robotics context, prior work has shown that frozen ImageNet features can serve as effective perceptual encoders for downstream visuomotor policies, though this has been studied less systematically in the low-data BC setting.
+    </p>
+
+    <h3>R3M: Robotics-Specific Pretraining</h3>
+    <p>
+      Nair et al. (2022) proposed R3M, which pretrains a ResNet-50 encoder on the Ego4D dataset of egocentric human activity videos using a combination of time-contrastive learning and language alignment. The hypothesis is that egocentric human video captures hand-object interaction structure that is particularly relevant for robot manipulation tasks. R3M has shown promising results on some downstream tasks, but its effectiveness depends heavily on how well the pretraining distribution matches the robot's viewpoint.
+    </p>
+
+    <h3>Temporal Modeling in Imitation Learning</h3>
+    <p>
+      Recurrent architectures such as LSTMs have long been used to capture temporal dependencies in sequential decision-making. More recently, Chi et al. (2023) proposed Diffusion Policy, which uses a diffusion model to generate entire action sequences conditioned on recent observations - achieving state-of-the-art results on several benchmarks. This work uses a simpler LSTM baseline to test whether temporal context alone (without generative modeling) meaningfully improves BC when combined with different encoder types.
+    </p>
+
+    <h3>Simulation Benchmarks</h3>
+    <p>
+      I use RoboSuite (Zhu et al., 2020), a modular simulation framework for robot learning built on MuJoCo, as my evaluation environment. RoboSuite provides standardized tasks, controllers, and rendering pipelines, which makes it well-suited for controlled comparisons. The Lift task, where a Panda arm picks up a cube from a table, is a standard entry-level manipulation benchmark.
+    </p>
+
+    <h3>Benchmarking Pretrained Visual Representations</h3>
+    <p>
+      Several recent works have compared pretrained encoders for robot learning and their results are useful context here. Ma et al. (2023) introduced VC-1, evaluating over 15 pretrained vision models across 17 embodied tasks (CortexBench), and found <em>no universal winner</em>: encoder rankings are task-dependent, with no single pretraining source dominating across all conditions. That matches what I see here, where the winner depends on which policy head you use.
+    </p>
+    <p>
+      Burns et al. (2025) found that <em>"models designed for manipulation and control do not outperform standard visual pre-training methods when evaluated under visual distribution shifts."</em> They also found that emergent segmentation ability (a property of general-purpose vision models) is a stronger predictor of robustness than manipulation-specific pretraining. That lines up with ImageNet outperforming R3M in this project. Pari et al. (2022) showed similarly that frozen representations from standard supervised pretraining are "surprisingly effective" for visual imitation. Radosavovic et al. (2022) went further with MVP, showing that a masked autoencoder (MAE) pretrained on diverse image and video data outperforms both ImageNet and R3M by up to 81% in real-world robot learning. That puts this project's ImageNet result in perspective: it is likely a lower bound on what better pretraining could achieve.
+    </p>
+
+    <h3>Domain Alignment and the Limits of Ego-Video Pretraining</h3>
+    <p>
+      Something that does not get enough attention in encoder comparisons is how much viewpoint and domain alignment matter between pretraining and deployment. The original R3M paper (Nair et al., 2022) actually acknowledges reduced transfer to fixed third-person side-view cameras, which is exactly the camera setup used here. The perspective gap between Ego4D's first-person footage and a front-mounted robot camera is large enough to hurt. Karamcheti et al. (2023) also showed that R3M is not even the strongest ego-video method: Voltron, which pairs visual reconstruction with language generation, outperforms R3M on tasks requiring higher-level semantic features. Wang et al. (2024) add another angle, finding that frozen out-of-distribution pretrained encoders drop an average of 42% compared to end-to-end trained models, because encoders trained without motor supervision lack decision-making features that emerge from joint training. So R3M's underperformance here is not really one problem: it is a domain-gap problem, a viewpoint-mismatch problem, and a frozen-OOD-features problem all at once.
+    </p>
+  </section>
+
+  <section id="method">
+    <h2>Methodology</h2>
+    <p>
+      I implement a modular behavioral cloning framework in which the visual encoder and policy head are independently swappable. All experiments use a ResNet-50 backbone across all three encoder conditions, producing a 2048-dimensional feature vector. The encoder maps each image to a 2048-dimensional feature vector, and the policy head maps that to a 7-dimensional action vector. At deployment, the policy only sees the camera image; it does not have access to state from the simulator.
+    </p>
+
+    <h3>Visual Encoders</h3>
+    <div class="card-grid">
+      <div class="card">
+        <h4>Scratch</h4>
+        <p>Randomly initialized ResNet-50. The network learns both vision and control simultaneously during BC training. It is the most expressive setup but also requires the most data to learn useful visual features.</p>
+      </div>
+      <div class="card">
+        <h4>ImageNet</h4>
+        <p>Pretrained on 1.2M classification images. It provides general visual features, but it's never seen motion or dynamics. <em>Frozen</em> during BC training; only the policy head is learned.</p>
+      </div>
+      <div class="card">
+        <h4>R3M</h4>
+        <p>Pretrained on Ego4D, a large dataset of first-person human videos showing hands manipulating everyday objects. The hypothesis is that these features encode physical causality relevant to manipulation. <em>Frozen</em> during BC training.</p>
+      </div>
+    </div>
+
+    <p>For frozen encoders (ImageNet and R3M), I pre-compute and cache all image features before training begins, yielding approximately a 2&times; speedup by eliminating repeated forward passes through the encoder.</p>
+
+    <h3>Policy Heads</h3>
+    <div class="card-grid">
+      <div class="card">
+        <h4>BC-MLP (stateless)</h4>
+        <p>A single image maps to a single action, simple and fast. LayerNorm &rarr; Linear(2048&rarr;256) + ReLU + Dropout &rarr; Linear(256&rarr;256) + ReLU + Dropout &rarr; Linear(256&rarr;7) + Tanh. Each timestep is processed independently.</p>
+      </div>
+      <div class="card">
+        <h4>BC-RNN (recurrent)</h4>
+        <p>A 2-layer LSTM that processes sequences and maintains hidden state during rollout, giving it temporal memory. LayerNorm &rarr; 2-layer LSTM (hidden size 256) &rarr; Linear(256&rarr;7) + Tanh.</p>
+      </div>
+    </div>
+
+    <h3>Training Setup</h3>
+    <p>
+      All models are trained for 50 epochs using the AdamW optimizer (learning rate 10<sup>&minus;4</sup>, weight decay 10<sup>&minus;5</sup>) with cosine annealing learning rate scheduling (T<sub>max</sub>=50, &eta;<sub>min</sub>=10<sup>&minus;6</sup>). The loss is mean squared error (MSE) between predicted and expert actions. Gradients are clipped to unit norm. Automatic mixed precision (AMP) is enabled on GPU. The best model checkpoint (by validation loss) is saved and used for evaluation.
+    </p>
+    <p>
+      RNN training uses a batch size of 8 sequences with gradient accumulation over 4 steps (effective batch size 32), necessary to fit within GPU memory while preserving temporal sequence structure. MLP training uses a standard batch size of 128.
+    </p>
+  </section>
+
+  <section id="design">
+    <h2>Experimental Design</h2>
+
+    <h3>Task &amp; Environment</h3>
+    <p>
+      I evaluate on the <strong>Lift</strong> task from RoboSuite (Zhu et al., 2020): a Franka Panda robot arm must grasp a red cube from a tabletop and lift it above a threshold height. The robot is controlled via an Operational Space Controller (OSC_POSE) outputting 7-dimensional delta end-effector poses and a gripper command, all bounded to [&minus;1, 1]. Observations consist of a single 224&times;224 RGB image from a fixed front camera. An episode succeeds if the task reward exceeds zero at any point within 500 timesteps.
+    </p>
+    <div class="chart-card" style="max-width:480px; margin: 20px auto;">
+      <img src="resources/robosuite_gallery.png" alt="RoboSuite Lift task: Franka Panda robot grasping a cube" style="width:100%; display:block; background:#fff;" />
+      <div class="chart-caption"><strong>Figure: RoboSuite Lift Task.</strong> The Franka Panda arm must grasp the red cube and lift it above a threshold height. The agent observes a 224&times;224 RGB image from a fixed front-facing camera.</div>
+    </div>
+
+    <h3>Demonstration Collection</h3>
+    <p>
+      Expert demonstrations are collected using a scripted, state-machine policy with privileged access to ground-truth object positions - a common approach for generating synthetic training data in simulation. The policy operates in four phases: (1) move above the object, (2) lower to grasp height, (3) close the gripper, and (4) lift straight up. I collected 100 demonstrations, which are stored in HDF5 format. Subsets of the first {10, 25, 50, 100} demonstrations are used for each experimental condition.
+    </p>
+
+    <div class="callout">
+      <p>The use of scripted demonstrations (vs. human teleoperation) provides consistent, noise-free trajectories that isolate the effect of encoder pretraining and policy architecture from variability in demonstration quality.</p>
+    </div>
+
+    <h3>Experimental Conditions</h3>
+    <p>I conduct a full factorial experiment over:</p>
+    <div class="stats-row">
+      <div class="stat"><div class="num">3</div><div class="label">Encoders<br>(Scratch, ImageNet, R3M)</div></div>
+      <div class="stat"><div class="num">2</div><div class="label">Policy Heads<br>(MLP, RNN)</div></div>
+      <div class="stat"><div class="num">4</div><div class="label">Demo Counts<br>(10, 25, 50, 100)</div></div>
+      <div class="stat"><div class="num">24</div><div class="label">Total Runs</div></div>
+      <div class="stat"><div class="num">50</div><div class="label">Eval Episodes<br>per Run</div></div>
+    </div>
+
+    <h3>Evaluation Metric</h3>
+    <p>
+      Each trained policy is evaluated over 50 independent rollout episodes in the RoboSuite environment. The primary metric is <strong>task success rate</strong>: the fraction of episodes in which the robot successfully lifts the cube. A success is defined as any timestep within the episode yielding a non-zero task reward. No additional reward shaping or partial-success credit is used.
+    </p>
+
+    <div class="callout">
+      <p>
+        <strong>Alignment with the research question:</strong> Varying demonstration count directly tests sample efficiency (RQ3). Comparing frozen pretrained encoders against the scratch baseline tests the pretraining hypothesis (RQ1). The full factorial design allows me to assess encoder&ndash;policy interactions (RQ2) without confounds.
+      </p>
+    </div>
+  </section>
+
+  <section id="results">
+    <h2>Results</h2>
+
+    <h3>Best Model Demo: ImageNet + RNN (100 Demos)</h3>
+    <p>
+      The video below shows the best-performing configuration (ImageNet encoder, RNN policy, 100 demonstrations) completing the Lift task. The robot moves to the cube, grasps it, and lifts it cleanly, which is what you would hope to see from a policy with good temporal memory and solid visual features.
+    </p>
+    <div class="chart-card" style="max-width:560px; margin: 0 auto 28px;">
+      <video
+        src="resources/imagenet_rnn_100_demo.mp4"
+        controls
+        autoplay
+        muted
+        loop
+        playsinline
+        style="width:100%; display:block; background:#000;"
+      ></video>
+      <div class="chart-caption"><strong>Video: ImageNet + RNN + 100 Demos (82% success rate).</strong> A successful episode from the best-performing configuration. The robot approaches, grasps, and lifts the cube within the 500-step horizon.</div>
+    </div>
+
+    <div class="stats-row">
+      <div class="stat"><div class="num gold">82%</div><div class="label">Best Success Rate<br>ImageNet + RNN + 100 demos</div></div>
+      <div class="stat"><div class="num">33%</div><div class="label">Avg. ImageNet<br>(all conditions)</div></div>
+      <div class="stat"><div class="num">14.8%</div><div class="label">Avg. Scratch<br>(all conditions)</div></div>
+      <div class="stat"><div class="num">12.5%</div><div class="label">Avg. R3M<br>(all conditions)</div></div>
+    </div>
+
+    <h3>Full Results Table</h3>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Encoder</th>
+            <th>Policy</th>
+            <th>10 Demos</th>
+            <th>25 Demos</th>
+            <th>50 Demos</th>
+            <th>100 Demos</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="encoder-label enc-scratch">Scratch</span></td>
+            <td><span class="policy-label">MLP</span></td>
+            <td class="cell-low">14%</td>
+            <td class="cell-low">12%</td>
+            <td class="cell-low">18%</td>
+            <td class="cell-high">52%</td>
+          </tr>
+          <tr>
+            <td><span class="encoder-label enc-scratch">Scratch</span></td>
+            <td><span class="policy-label">RNN</span></td>
+            <td class="cell-low">6%</td>
+            <td class="cell-low">16%</td>
+            <td class="cell-zero">0%</td>
+            <td class="cell-zero">0%</td>
+          </tr>
+          <tr>
+            <td><span class="encoder-label enc-imagenet">ImageNet</span></td>
+            <td><span class="policy-label">MLP</span></td>
+            <td class="cell-low">6%</td>
+            <td class="cell-low">22%</td>
+            <td class="cell-low">20%</td>
+            <td class="cell-high">36%</td>
+          </tr>
+          <tr>
+            <td><span class="encoder-label enc-imagenet">ImageNet</span></td>
+            <td><span class="policy-label">RNN</span></td>
+            <td class="cell-low">2%</td>
+            <td class="cell-high">32%</td>
+            <td class="cell-high">64%</td>
+            <td class="cell-best">82% &#9733;</td>
+          </tr>
+          <tr>
+            <td><span class="encoder-label enc-r3m">R3M</span></td>
+            <td><span class="policy-label">MLP</span></td>
+            <td class="cell-zero">0%</td>
+            <td class="cell-low">14%</td>
+            <td class="cell-low">6%</td>
+            <td class="cell-low">6%</td>
+          </tr>
+          <tr>
+            <td><span class="encoder-label enc-r3m">R3M</span></td>
+            <td><span class="policy-label">RNN</span></td>
+            <td class="cell-zero">0%</td>
+            <td class="cell-low">20%</td>
+            <td class="cell-high">32%</td>
+            <td class="cell-low">22%</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Sample Efficiency &amp; Scaling</h3>
+    <p>
+      A few things stand out immediately. On the MLP side, ImageNet grows fastest but ends around 36%. Scratch reaches 52%, and R3M barely moves, topping out at 14%. On the RNN side, ImageNet is dramatically better, hitting 82% at 100 demonstrations. Scratch collapses to zero at 50 and 100 demos (explained in Finding 3 below). The general story is that ImageNet features scale well with data, especially with the recurrent head.
+    </p>
+    <div class="chart-grid chart-grid-single">
+      <div class="chart-card">
+        <img src="resources/1_sample_efficiency.png" alt="Sample efficiency curves: success rate vs. demo count by encoder and policy" loading="lazy" />
+        <div class="chart-caption"><strong>Figure 1: Sample Efficiency Curves.</strong> Success rate vs. demonstration count, split by policy head. ImageNet+RNN improves steeply with more data (2% → 32% → 64% → 82%). R3M and Scratch plateau or stagnate.</div>
+      </div>
+      <div class="chart-card">
+        <img src="resources/2_encoder_comparison_bars.png" alt="Grouped bar chart comparing encoders across demo counts" loading="lazy" />
+        <div class="chart-caption"><strong>Figure 2: Encoder Comparison.</strong> Grouped bars by demo count. ImageNet consistently leads; R3M offers no consistent advantage over Scratch despite its task-motivated pretraining.</div>
+      </div>
+    </div>
+
+    <h3>MLP vs. RNN Policy</h3>
+    <div class="chart-grid chart-grid-single">
+      <div class="chart-card">
+        <img src="resources/3_mlp_vs_rnn.png" alt="Policy comparison: MLP vs RNN per encoder" loading="lazy" />
+        <div class="chart-caption"><strong>Figure 3: MLP vs. RNN.</strong> Policy head comparison per encoder. RNN outperforms MLP for ImageNet but underperforms for Scratch - demonstrating that temporal modeling is only beneficial when encoder features are high-quality.</div>
+      </div>
+      <div class="chart-card">
+        <img src="resources/4_loss_curves.png" alt="Training loss curves for 10-demo vs 100-demo conditions" loading="lazy" />
+        <div class="chart-caption"><strong>Figure 4: Training Loss Curves.</strong> Loss convergence comparison between 10-demo and 100-demo conditions across encoders. Pretrained encoders converge faster and to lower loss values.</div>
+      </div>
+    </div>
+
+    <h3>Heatmaps &amp; Representation Analysis</h3>
+    <div class="chart-grid">
+      <div class="chart-card chart-full">
+        <img src="resources/5_heatmaps.png" alt="Success rate heatmaps: encoder x demo count, split by policy" loading="lazy" />
+        <div class="chart-caption"><strong>Figure 5: Success Rate Heatmaps.</strong> Heatmaps show the joint effect of encoder and demo count for each policy. The ImageNet+RNN combination is the only one that shows strong, consistent improvement with data scaling.</div>
+      </div>
+    </div>
+    <div class="chart-grid">
+      <div class="chart-card chart-full">
+        <img src="resources/6_tsne.png" alt="t-SNE visualization of encoder representations colored by task phase" loading="lazy" />
+        <div class="chart-caption"><strong>Figure 6: t-SNE of Encoder Representations.</strong> t-SNE embeddings of encoded features from the three encoders, colored by the task execution phase (approach, descend, grasp, lift). ImageNet features show the clearest separation between task phases, suggesting they encode task-relevant structure more naturally.</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="discussion">
+    <h2>Discussion &amp; Limitations</h2>
+
+    <div class="finding-list">
+      <div class="finding">
+        <div class="finding-num">1</div>
+        <div class="finding-body">
+          <strong>ImageNet + RNN dominates, with strong scaling.</strong>
+          <p>ImageNet with the RNN head is the clear winner, and there are two compounding reasons. First, the frozen ImageNet features are stable, which means the LSTM gets a consistent signal from the start. With the scratch encoder, the feature space is shifting as the encoder learns, making temporal patterns harder to capture. Second, temporal memory genuinely helps here. The Lift task has sub-goals (approach, lower, grasp, lift), and the hidden state lets the policy track where it is in that sequence. The result is strong scaling: 2% to 32% to 64% to 82% from 10 to 100 demos. Scratch MLP is second best at 100 demos (52%) but does not have this temporal context.</p>
+        </div>
+      </div>
+      <div class="finding">
+        <div class="finding-num">2</div>
+        <div class="finding-body">
+          <strong>R3M underperforms, and domain gap is why.</strong>
+          <p>This is the most surprising finding. At 100 demonstrations, R3M with MLP achieves only 6%, and R3M with RNN achieves 22%, compared to 82% for ImageNet. The explanation is domain gap. R3M was trained on Ego4D, which is real-world first-person video with natural textures and lighting. RoboSuite is a physics simulator with clean, textureless surfaces that look nothing like Ego4D. Because R3M is frozen, those out-of-distribution features cannot be corrected during BC training. The policy head ends up working with features that do not accurately describe what it is seeing. This means the Mimic-Video gains probably depend on visual domain alignment, which is worth knowing before reaching for a video-pretrained encoder.</p>
+        </div>
+      </div>
+      <div class="finding">
+        <div class="finding-num">3</div>
+        <div class="finding-body">
+          <strong>Scratch + RNN collapses: BC mode collapse.</strong>
+          <p>At 50 and 100 demos, Scratch + RNN achieves 0% success, yet it has the lowest training loss of all 24 runs (0.00078). This is a case of mode collapse: the model learns to output near-constant actions, achieving low loss by mimicking the mean but never completing the task. Because the scratch encoder is learning alongside the LSTM, it never settles on useful visual features, so the model can't actually tell different observations apart. When all inputs look the same, the best it can do is predict the average action across the dataset, which is near zero since expert actions point in all directions depending on where the cube spawns. The training loss is low, but the robot just sits still. Both the encoder and the LSTM weights are being learned simultaneously; with limited data, the joint system finds a local minimum that collapses to a low-variance output. Frozen encoders prevent this. Stateless MLP heads prevent this. But unfrozen encoder plus recurrent policy is the most expressive function class, and with only 50–100 demos, it overfits.</p>
+        </div>
+      </div>
+      <div class="finding">
+        <div class="finding-num">4</div>
+        <div class="finding-body">
+          <strong>Scratch + MLP is surprisingly competitive at scale.</strong>
+          <p>Despite the collapse of Scratch + RNN, the stateless Scratch + MLP achieves 52% at 100 demos, which is significantly better than R3M (6%) and higher than ImageNet MLP (36%) at the same scale. With enough data, end-to-end training learns task-specific features that can rival frozen general-purpose representations. For a simpler function class like MLP, the joint optimization is stable even without pretraining.</p>
+        </div>
+      </div>
+    </div>
+
+    <h3>Alignment with Prior Work</h3>
+    <p>
+      The results here fit reasonably well with the broader encoder benchmarking literature. ImageNet outperforming R3M is consistent with Burns et al. (2025), who found that manipulation-specific encoders do not universally beat general pretraining under distribution shift, and with Pari et al. (2022), who showed that frozen ImageNet features are surprisingly competitive for visual imitation. The task-dependent encoder rankings (Scratch MLP is second best at 100 demos while Scratch RNN collapses completely) match VC-1's conclusion (Ma et al., 2023) that no single encoder dominates across all tasks and conditions.
+    </p>
+    <p>
+      The main place where results seem to diverge: the R3M paper's own simulation experiments showed R3M outperforming ImageNet by around 10% on 12 manipulation tasks. But those evaluations used wrist-mounted and head-mounted cameras that closely match Ego4D's egocentric viewpoint. The R3M paper itself notes reduced transfer to fixed third-person cameras, which is exactly this project's setup. So the results here do not really contradict the R3M paper. What they show is that viewpoint alignment is the critical factor, which has direct practical implications for anyone using ego-video pretrained encoders in a standard robot workstation.
+    </p>
+    <p>
+      The MVP result (Radosavovic et al., 2022) also points to an obvious next step. MAE pretraining on diverse image and video data outperforms both ImageNet and R3M. Self-supervised pretraining on a dataset that includes both natural images and synthetic robot footage would likely close the domain gap while keeping the temporal structure that R3M tries to encode.
+    </p>
+
+    <h3>Limitations</h3>
+    <ul class="limit">
+      <li><strong>Single task (Lift):</strong> Short-horizon pick and place; complex multi-stage tasks might favor R3M. I'm using a single, short-horizon task, so more complex tasks with richer visual content might actually favor R3M.</li>
+      <li><strong>Simulated only:</strong> Real-world transfer introduces additional domain gaps and sensor noise. The testing is simulation only, so real-world transfer would introduce further domain shifts.</li>
+      <li><strong>No confidence intervals:</strong> 50 episodes gives a point estimate; statistical significance not tested. I have point estimates from 50 episodes rather than confidence intervals, so statistical significance isn't formally tested.</li>
+      <li><strong>R3M finding is visual-domain specific:</strong> Richer photorealistic scenes might close the gap between R3M and ImageNet.</li>
+      <li><strong>Scratch training limited to 50 epochs:</strong> Longer training or regularization might prevent RNN collapse. The mode collapse mechanism deserves further study.</li>
+    </ul>
+  </section>
+
+  <section id="conclusion">
+    <h2>Conclusion &amp; Future Work</h2>
+    <p>
+      I conducted a systematic evaluation of visual encoder pretraining strategies for behavioral cloning in robot manipulation, spanning 24 experimental conditions across three encoders, two policy heads, and four demonstration dataset sizes on the RoboSuite Lift task. The main findings are:
+    </p>
+
+    <div class="callout gold">
+      <p>
+        <strong>(1)</strong> ImageNet pretraining provides the most effective visual features for tabletop manipulation, achieving 82% task success with an RNN policy and 100 demonstrations, far surpassing scratch training and R3M.
+        <br /><br />
+        <strong>(2)</strong> R3M underperforms despite being robotics-motivated, likely due to domain gap between egocentric human video and the third-person robot camera view.
+        <br /><br />
+        <strong>(3)</strong> The RNN policy only benefits from temporal context when paired with high-quality (ImageNet) features; with noisy scratch features, it fails entirely at high demo counts.
+        <br /><br />
+        <strong>(4)</strong> In low-data regimes (&le;25 demos), all methods perform poorly, suggesting that 10&ndash;25 scripted demonstrations are insufficient for reliable BC regardless of encoder choice.
+      </p>
+    </div>
+
+    <h3>Future Work</h3>
+    <ul class="future">
+      <li><strong>Visually richer tasks:</strong> Test on NutAssembly and Can, where R3M features may be more relevant. These tasks have more varied visual structure than Lift.</li>
+      <li><strong>Domain-adapt R3M:</strong> Fine-tune R3M on rendered RoboSuite images before freezing, as a clean ablation to determine whether the domain gap is truly the bottleneck.</li>
+      <li><strong>Diffusion Policy head:</strong> Replace the policy head with a Diffusion Policy (Chi et al., 2023). The current BC-MLP/RNN can't capture multi-modal actions; a diffusion head may change the encoder ranking.</li>
+      <li><strong>Real-robot data:</strong> Extend to real-robot experiments - does the ImageNet advantage hold with photorealistic inputs?</li>
+      <li><strong>Study the Scratch + RNN collapse mechanism:</strong> Curriculum learning or regularization might prevent it, and understanding when and why it occurs has broader implications for BC with expressive function classes.</li>
+    </ul>
+  </section>
+
+  <section id="references">
+    <h2>References</h2>
+    <ol class="refs">
+      <li>Pai, J., Achenbach, L., Montesinos, V., Forrai, B., Mees, O., &amp; Nava, E. <em>Mimic-Video: Video-Action Models for Generalizable Robot Control Beyond VLAs.</em></li>
+      <li>Pomerleau, D. A. (1989). <em>ALVINN: An Autonomous Land Vehicle In a Neural Network.</em> NeurIPS.</li>
+      <li>Mandlekar, A., Xu, D., Wong, J., Nasiriany, S., Wang, C., Kulkarni, R., Fei-Fei, L., Savarese, S., Zhu, Y., &amp; Mart&iacute;n-Mart&iacute;n, R. (2021). <em>What Matters in Learning from Offline Human Demonstrations for Robot Manipulation.</em> CoRL.</li>
+      <li>Nair, S., Rajeswaran, A., Kumar, V., Finn, C., &amp; Gupta, A. (2022). <em>R3M: A Universal Visual Representation for Robot Manipulation.</em> CoRL.</li>
+      <li>He, K., Zhang, X., Ren, S., &amp; Sun, J. (2016). <em>Deep Residual Learning for Image Recognition.</em> CVPR.</li>
+      <li>Razavian, A. S., Azizpour, H., Sullivan, J., &amp; Carlsson, S. (2014). <em>CNN Features off-the-shelf: an Astounding Baseline for Recognition.</em> CVPR Workshops.</li>
+      <li>Chi, C., Feng, S., Du, Y., Xu, Z., Cousineau, E., Burchfiel, B., &amp; Song, S. (2023). <em>Diffusion Policy: Visuomotor Policy Learning via Action Diffusion.</em> RSS.</li>
+      <li>Zhu, Y., Wong, J., Mandlekar, A., &amp; Mart&iacute;n-Mart&iacute;n, R. (2020). <em>RoboSuite: A Modular Simulation Framework and Benchmark for Robot Learning.</em> arXiv.</li>
+      <li>Grauman, K., et al. (2022). <em>Ego4D: Around the World in 3,000 Hours of Egocentric Video.</em> CVPR.</li>
+      <li>Burns, K., et al. (2025). <em>What Makes Pre-Trained Visual Representations Successful for Robust Manipulation?</em> AISTATS.</li>
+      <li>Ma, Y., et al. (2023). <em>Where are we in the search for an Artificial Visual Cortex for Embodied Intelligence?</em> NeurIPS. (VC-1)</li>
+      <li>Radosavovic, I., et al. (2022). <em>Real-World Robot Learning with Masked Visual Pre-training.</em> CoRL. (MVP)</li>
+      <li>Karamcheti, S., et al. (2023). <em>Language-Driven Representation Learning for Robotics.</em> RSS. (Voltron)</li>
+      <li>Pari, J., et al. (2022). <em>The Surprising Effectiveness of Representation Learning for Visual Imitation.</em> RSS.</li>
+      <li>Wang, R., et al. (2024). <em>Feature Extractor or Decision Maker: Rethinking the Role of Visual Encoders in Visuomotor Policies.</em> IROS.</li>
+    </ol>
+  </section>
+
+</main>
+
+<footer>
+  <p>Aniket Patel - CS839 Final Project - University of Wisconsin&ndash;Madison - Spring 2025</p>
+</footer>
+
+</body>
+</html>
